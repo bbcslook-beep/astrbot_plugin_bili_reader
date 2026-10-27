@@ -1,0 +1,16 @@
+name: astrbot_plugin_bili_reader
+display_name: B站阅读助手
+short_desc: 让机器人读字幕、听内容、看画面，理解B站视频。
+desc: B站字幕与语音阅读、自动判断补看画面、按时长抽帧与OCR，支持独立图片转述模型、搜索筛选及群聊私聊日报。
+help: 在管理页面扫码、设置模型与帧/分钟密度；讨论视频时可自动补看画面，支持关闭自动判断并保留明确看图请求。
+version: 0.3.5
+author: bbcslook-beep
+repo: https://github.com/bbcslook-beep/astrbot_plugin_bili_reader
+astrbot_version: ">=4.29.1,<5"
+support_platforms:
+  - aiocqhttp
+tags:
+  - bilibili
+  - 视频理解
+  - OCR
+  - 日报

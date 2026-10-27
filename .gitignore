@@ -1,0 +1,15 @@
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+.venv/
+credential.json
+*.sqlite3*
+audio_tmp/
+visual_tmp/
+dist/
+.env
+.env.*
+*.log
+*.db
+.DS_Store

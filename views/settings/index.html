@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>B 站识读 · 插件设置</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="m8 3 3 4m9-4-3 4M5 9h18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m12 13 6 4-6 4v-8Z" fill="currentColor"/></svg></span><div><strong>B 站识读</strong><span class="brand-caption">ASTRBOT · PLUGIN</span></div></div>
+      <div class="topbar-actions"><span id="connection" class="connection" role="status">连接中</span><button class="icon-button" id="refresh" type="button" aria-label="刷新状态" title="刷新状态" data-action><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M16 8a6 6 0 1 0 .1 4M16 3v5h-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+    </header>
+
+    <div id="demo-banner" class="notice demo-notice" hidden><strong>演示模式</strong><span>以下账号、配置和任务均为示例。操作不会连接 B 站，也不会保存到 AstrBot。</span></div>
+    <div id="unavailable-banner" class="notice danger-notice" hidden><strong>请从 AstrBot 插件视图打开</strong><span>当前页面未连接 AstrBot，设置、登录与任务操作已停用。</span></div>
+
+    <section class="intro" aria-labelledby="page-heading">
+      <div><p class="eyebrow" id="page-eyebrow">VIDEO TO CONVERSATION</p><h1 id="page-heading">bilibili视频主要设置</h1><p class="intro-copy" id="page-description">让你的bot获得观看bilibili视频的能力！</p></div>
+      <div class="reading-flow" aria-label="解析流程"><span><b>01</b> 分享链接</span><i aria-hidden="true">→</i><span><b>02</b> 读取内容</span><i aria-hidden="true">→</i><span><b>03</b> 理解与追问</span></div>
+    </section>
+
+    <nav class="view-tabs" aria-label="功能切换" role="tablist"><button type="button" role="tab" id="reader-tab" aria-selected="true" aria-controls="reader-workspace" class="view-tab active">视频阅读</button><button type="button" role="tab" id="digests-tab" aria-selected="false" aria-controls="digest-workspace" class="view-tab" tabindex="-1">搜索与日报 <span class="tab-pill">新</span></button></nav>
+
+    <div id="feedback" class="feedback" role="status" aria-live="polite" hidden><span id="feedback-text"></span><button type="button" id="dismiss-feedback" aria-label="关闭提示">×</button></div>
+
+    <main class="workspace" id="reader-workspace" role="tabpanel" aria-labelledby="reader-tab">
+      <form id="settings-form" class="settings-column" autocomplete="off">
+        <section class="panel" aria-labelledby="behavior-heading">
+          <div class="panel-heading"><div><span class="section-number">01 / 接收</span><h2 id="behavior-heading">解析行为</h2></div><label class="switch standalone-switch"><input id="enabled" type="checkbox" data-setting><span class="switch-track"></span><span>启用插件</span></label></div>
+          <div class="field"><label for="group_ids">自动解析的 QQ 群</label><textarea id="group_ids" rows="3" inputmode="numeric" placeholder="输入群号，每行一个" data-setting aria-describedby="groups-hint"></textarea><p class="field-hint" id="groups-hint">只在列表内的群启用。留空不自动解析任何群；也可用逗号或空格分隔。</p></div>
+          <div class="field-grid"><div class="field"><label for="trigger_mode">群内触发方式</label><select id="trigger_mode" data-setting><option value="auto">分享视频即解析</option><option value="mention">@ 机器人时解析</option></select></div><div class="field"><label for="context_minutes">视频追问保留时间 <span>分钟</span></label><input id="context_minutes" type="number" min="1" max="1440" step="1" data-setting></div></div>
+          <label class="toggle-row"><span><strong>同时接收私聊视频</strong><small>在私聊中分享链接，也能读取视频内容。</small></span><span class="switch"><input id="private_enabled" type="checkbox" data-setting><span class="switch-track"></span></span></label>
+          <p class="inline-note">收到视频时只回复一句简短回应，随后在后台阅读。解析结果与失败详情留在管理页，AI 可在后续对话中使用视频资料。</p>
+        </section>
+
+        <section class="panel" aria-labelledby="models-heading">
+          <div class="panel-heading"><div><span class="section-number">02 / 理解</span><h2 id="models-heading">模型与语音识别</h2></div><span class="subtle-tag">字幕优先</span></div>
+          <div class="field"><label for="chat_provider_id">聊天模型</label><select id="chat_provider_id" data-setting><option value="">跟随当前会话</option></select><p class="field-hint">用于理解字幕、生成回复，使用 AstrBot 中已配置的模型。</p></div>
+          <label class="toggle-row"><span><strong>没有字幕时，尝试语音识别</strong><small>先读取 B 站字幕，读不到再提取音频转写。</small></span><span class="switch"><input id="asr_enabled" type="checkbox" data-setting><span class="switch-track"></span></span></label>
+          <div id="stt-fields" class="stt-fields"><div class="field"><label for="stt_provider_id">语音识别服务 <span>STT</span></label><select id="stt_provider_id" data-setting><option value="">跟随当前会话</option></select><p class="field-hint">在 AstrBot 中配置云端语音识别服务后，即可在此选择。</p></div><p id="stt-hint" class="inline-note"></p></div>
+          <div class="diagnostics" aria-label="运行环境"><span id="ffmpeg-status">正在检查音频处理环境…</span><span id="provider-count"></span></div>
+          <details class="advanced"><summary>解析限额与高级设置<span aria-hidden="true">+</span></summary><div class="advanced-body field-grid">
+            <div class="field"><label for="max_video_minutes">视频最长 <span>分钟</span></label><input id="max_video_minutes" type="number" min="1" max="240" data-setting></div>
+            <div class="field"><label for="max_audio_mb">音频大小上限 <span>MB</span></label><input id="max_audio_mb" type="number" min="10" max="300" data-setting></div>
+            <div class="field"><label for="chunk_seconds">音频分段 <span>秒</span></label><input id="chunk_seconds" type="number" min="30" max="600" data-setting></div>
+            <div class="field"><label for="cache_hours">内容缓存 <span>小时</span></label><input id="cache_hours" type="number" min="1" max="720" data-setting></div>
+            <div class="field"><label for="max_queue">任务队列上限</label><input id="max_queue" type="number" min="1" max="50" data-setting></div>
+            <div class="field"><label for="reply_chars">回复长度上限 <span>字</span></label><input id="reply_chars" type="number" min="300" max="5000" data-setting></div>
+            <div class="field"><label for="chunk_chars">字幕分块长度 <span>字</span></label><input id="chunk_chars" type="number" min="2000" max="12000" data-setting></div>
+            <div class="field"><label for="request_timeout">网络请求超时 <span>秒</span></label><input id="request_timeout" type="number" min="10" max="180" data-setting></div>
+          </div></details>
+        </section>
+
+        <section class="panel visual-panel" aria-labelledby="visual-heading">
+          <div class="panel-heading"><div><span class="section-number">03 / 画面</span><h2 id="visual-heading">按需看画面与识字</h2></div><label class="switch standalone-switch"><input id="visual_enabled" type="checkbox" data-setting><span class="switch-track"></span><span>启用画面阅读</span></label></div>
+          <p class="field-hint visual-intro">分享时仍在后台读取文字资料。讨论视频内容时，可结合已有资料判断是否补看画面，不必固定说“抽帧”或指定时间。</p>
+          <div id="visual-fields">
+            <label class="toggle-row"><span><strong>自动判断是否需要看画面</strong><small>结合视频标题、已有文字和当前问题判断。混剪配乐、舞蹈、操作演示等可能需要画面；识别出歌词，不代表已经理解剪辑内容。</small></span><span class="switch"><input id="visual_auto_enabled" type="checkbox" data-setting><span class="switch-track"></span></span></label>
+            <p class="field-hint">只要歌词或字幕、问标题或进度时不补看画面。关闭自动判断后，仅在明确要求看画面时触发；采样仍受下方密度和总上限约束，不代表逐帧看完整片。</p>
+            <div class="field"><label for="visual_mode">画面交给谁理解</label><select id="visual_mode" data-setting><option value="direct">当前聊天模型直接看图</option><option value="describe">图片转述后交给聊天模型</option></select><p class="field-hint">多模态聊天模型可直接看图；纯文字聊天模型请选图片转述，并指定可读图的模型。</p></div>
+            <div class="field" id="vision-provider-field"><label for="vision_provider_id">图片转述模型 <span>多模态</span></label><select id="vision_provider_id" data-setting><option value="">跟随当前会话</option></select><p class="field-hint">先识别画面、可读文字和时间点，再把文字资料交给聊天模型。模型须支持图片输入。</p></div>
+            <p id="visual-hint" class="inline-note"></p>
+            <details class="advanced"><summary>抽帧限额与清晰度<span aria-hidden="true">+</span></summary><div class="advanced-body">
+              <div class="field-grid"><div class="field"><label for="visual_frames_per_minute">概览采样密度 <span>帧/分钟</span></label><input id="visual_frames_per_minute" type="number" min="1" max="12" data-setting></div><div class="field"><label for="visual_max_frames">单次总上限 <span>帧/次</span></label><input id="visual_max_frames" type="number" min="1" max="64" data-setting></div></div>
+              <p id="visual-sampling-hint" class="inline-note sampling-hint"></p>
+              <p class="field-hint">无指定时间时，按当前分 P 时长计算采样目标；指定“00:30-01:30的画面”时，按该区间时长计算。指定单个时间只看该处。旧总上限会保留，可按需要调高；达到上限会降低有效密度，不保证长视频每分钟都达到目标，故事板可用时刻也可能合并采样。</p>
+              <div class="field"><label for="visual_frame_width">画面最长边 <span>像素</span></label><input id="visual_frame_width" type="number" min="320" max="1920" data-setting></div>
+              <p class="field-hint">新配置默认最长边1920像素；按原始比例缩小，不会把低清图放大成高清图。升级后保留已保存的尺寸，可按需要调高。图片优先无损保存，超限时使用高质量编码；AstrBot或模型服务的图片压缩设置仍可能进一步缩小图片。</p>
+              <div class="field"><label for="visual_source">画面来源</label><select id="visual_source" data-setting><option value="video">视频解码 · 优先清晰度</option><option value="storyboard">故事板预览 · 优先省流量</option></select><p id="visual-quality-hint" class="field-hint"></p></div>
+              <div class="field"><label for="visual_max_video_mb">视频轨道下载上限 <span>MB</span></label><input id="visual_max_video_mb" type="number" min="16" max="512" data-setting></div>
+              <p class="field-hint">视频解码需要运行 AstrBot 的环境安装 FFmpeg。实际采样时间、来源和像素尺寸会随画面提供，可在下方测试并下载原图检查清晰度。画面与识别调用会增加处理时间、流量和模型用量。</p>
+            </div></details>
+          </div>
+          <div class="save-bar"><span id="save-state">设置已同步</span><button id="save-settings" class="button primary" type="submit" data-action>保存设置 <span aria-hidden="true">↗</span></button></div>
+        </section>
+      </form>
+
+      <aside class="activity-column">
+        <section class="panel account-panel" aria-labelledby="account-heading">
+          <div class="panel-heading"><div><span class="section-number">ACCOUNT</span><h2 id="account-heading">B 站账号</h2></div><span id="account-badge" class="badge neutral">待连接</span></div>
+          <div class="account-identity"><div class="account-avatar" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="11" r="5" stroke="currentColor" stroke-width="1.6"/><path d="M6 28c0-6 4-10 10-10s10 4 10 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div><div><h3 id="account-name">尚未登录</h3><p id="account-detail">扫码后，将凭证保存在插件本地。</p></div></div>
+          <div id="qr-area" class="qr-area" hidden><div class="qr-frame"><img id="qr-image" alt="B 站登录二维码" width="180" height="180"></div><p id="qr-state" class="qr-state" role="status">等待扫码</p><p id="qr-help" class="field-hint">使用哔哩哔哩手机客户端扫码，并确认登录。</p><a id="qr-link" class="text-link" href="#" target="_blank" rel="noopener noreferrer" hidden>打开扫码链接 ↗</a></div>
+          <div class="account-actions"><button id="login-start" class="button primary" type="button" data-action>扫码登录 <span aria-hidden="true">↗</span></button><button id="account-check" class="button secondary" type="button" data-action>检查登录</button><button id="login-logout" class="button text-button danger-text" type="button" data-action hidden>退出账号</button></div>
+          <p class="privacy-note"><span aria-hidden="true">⌁</span> 凭证保存在运行 AstrBot 的机器上。此插件只读取视频，不发表评论或发送 B 站私信。</p>
+        </section>
+
+        <section class="panel test-panel" aria-labelledby="test-heading">
+          <div class="panel-heading"><div><span class="section-number">QUICK TRY</span><h2 id="test-heading">试读一个视频</h2></div><span class="tiny-play" aria-hidden="true">▷</span></div>
+          <form id="analyze-form"><div class="field"><label class="sr-only" for="video-url">视频链接或 BV 号</label><textarea id="video-url" rows="2" placeholder="粘贴 bilibili / b23.tv 链接或 BV 号" required data-action maxlength="2000"></textarea></div><div class="field"><label for="test-session">结果投递</label><select id="test-session" data-action><option value="">仅在此页面查看</option></select></div><button id="analyze-button" class="button secondary full-width" type="submit" data-action>开始解析 <span aria-hidden="true">→</span></button></form>
+          <p class="field-hint test-caption">默认仅后台查看；只有在这里明确选择投递会话，才会发送解析结果。</p>
+          <form id="visual-test-form" class="visual-test-form"><div class="field"><label for="visual-question">画面问题 <span>可选时间点或区间</span></label><textarea id="visual-question" rows="2" maxlength="1000" placeholder="这个混剪主要是什么内容？或看看00:30-01:30的画面" data-action></textarea></div><button id="visual-test-button" class="button secondary full-width" type="submit" data-action>测试看画面 / OCR <span aria-hidden="true">→</span></button></form>
+          <p class="field-hint test-caption">使用上方视频链接及已保存设置，仅在此页面查看画面和识别资料，不发送到 QQ。</p>
+          <div id="visual-result" class="visual-result" aria-live="polite" hidden><p id="visual-result-note" class="field-hint"></p><div id="visual-frame-list" class="visual-frame-list"></div><pre id="visual-description" class="visual-description" hidden></pre></div>
+        </section>
+
+        <section class="panel tasks-panel" aria-labelledby="tasks-heading"><div class="panel-heading"><div><span class="section-number">ACTIVITY</span><h2 id="tasks-heading">最近任务 <span id="task-count" class="count-tag">0</span></h2></div><button id="refresh-tasks" type="button" class="text-link small-link" data-action>刷新</button></div><div id="task-list" aria-live="polite" aria-relevant="additions text"><div class="empty-state"><span aria-hidden="true">↗</span><p>还没有解析任务</p><small>分享视频到已启用的群，或在上方粘贴链接。</small></div></div></section>
+      </aside>
+    </main>
+
+    <section id="digest-workspace" class="digest-workspace" role="tabpanel" aria-labelledby="digests-tab" hidden>
+      <section class="panel search-panel" aria-labelledby="search-heading"><div class="panel-heading"><div><span class="section-number">DISCOVER</span><h2 id="search-heading">主动搜索</h2></div><span class="subtle-tag">按最新发布</span></div>
+        <form id="search-form" class="search-form" novalidate><div class="field search-keyword"><label for="search-keyword">想看什么</label><input id="search-keyword" placeholder="例如：人工智能、开源项目、科学实验" maxlength="80" required data-digest-control></div><div class="field"><label for="search-days">最近 <span>天</span></label><input id="search-days" type="number" value="3" min="1" max="30" required data-digest-control></div><div class="field"><label for="search-limit">最多 <span>条</span></label><input id="search-limit" type="number" value="8" min="1" max="30" required data-digest-control></div><button id="search-button" class="button primary" type="submit" data-digest-control>搜索视频 <span aria-hidden="true">↗</span></button></form>
+        <div id="search-results" class="search-results" hidden><div class="results-heading"><span id="search-result-count"></span><span>搜索结果尚未读取全文</span></div><div id="search-result-list"></div></div>
+      </section>
+
+      <div class="digest-layout">
+        <section class="panel subscriptions-panel" aria-labelledby="subscriptions-heading"><div class="panel-heading"><div><span class="section-number">SUBSCRIPTIONS</span><h2 id="subscriptions-heading">我的订阅 <span id="subscription-count" class="count-tag">0</span></h2></div><button type="button" id="new-subscription" class="text-link" data-digest-control>＋ 新建</button></div><div id="subscriptions-list"><div class="empty-state"><p>还没有订阅</p><small>把关注的关键词，变成每天的阅读计划。</small></div></div></section>
+
+        <form id="subscription-form" class="panel subscription-editor" autocomplete="off" novalidate><div class="panel-heading"><div><span class="section-number">READING PLAN</span><h2 id="subscription-editor-title">新建订阅</h2></div><span id="subscription-state" class="badge neutral">未启用</span></div>
+          <div class="field"><label for="subscription-name">订阅名称</label><input id="subscription-name" placeholder="例如：每天的 AI 阅读" maxlength="80" required data-digest-control></div>
+          <div class="field"><label for="subscription-keywords">搜索关键词</label><textarea id="subscription-keywords" rows="2" placeholder="每行一个关键词，例如：&#10;开源大模型&#10;AI 应用" required data-digest-control></textarea><p class="field-hint">每组关键词独立搜索，再统一筛选、去重。</p></div>
+          <div class="field"><label for="subscription-criteria">什么内容值得推荐</label><textarea id="subscription-criteria" rows="2" maxlength="2000" placeholder="例如：优先有实操、有证据的新内容，少推荐纯新闻搬运。" data-digest-control></textarea></div>
+          <div class="schedule-grid field-grid"><div class="field"><label for="subscription-time">每天运行时间</label><input id="subscription-time" type="time" value="09:00" required data-digest-control></div><div class="field"><label for="subscription-timezone">时区</label><select id="subscription-timezone" data-digest-control><option value="Asia/Shanghai">Asia/Shanghai</option></select></div></div>
+          <fieldset class="targets-fieldset"><legend>投递目标</legend><div id="subscription-targets" class="target-list"><p class="field-hint">连接后显示机器人已收到消息的群与私聊。</p></div><p class="field-hint">只可选择机器人已接触过的会话；列表为空时，先向机器人发送一条消息。</p></fieldset>
+          <label class="toggle-row subscription-enable"><span><strong>按时生成并自动投递</strong><small>启用并保存后，按上面的时间和目标自动执行。</small></span><span class="switch"><input id="subscription-enabled" type="checkbox" data-digest-control><span class="switch-track"></span></span></label><p id="subscription-schedule-hint" class="inline-note schedule-note">当前关闭自动运行。可以先生成预览，预览不会发送到会话。</p>
+          <details class="advanced"><summary>筛选与阅读限额<span aria-hidden="true">+</span></summary><div class="advanced-body">
+            <div class="field-grid"><div class="field"><label for="subscription-lookback_days">搜索最近 <span>天</span></label><input id="subscription-lookback_days" type="number" value="3" min="1" max="30" required data-digest-control></div><div class="field"><label for="subscription-dedupe_days">已推荐视频去重 <span>天</span></label><input id="subscription-dedupe_days" type="number" value="14" min="1" max="180" required data-digest-control></div><div class="field"><label for="subscription-candidate_limit">候选视频上限</label><input id="subscription-candidate_limit" type="number" value="8" min="1" max="30" required data-digest-control></div><div class="field"><label for="subscription-max_items">日报最多推荐 <span>条</span></label><input id="subscription-max_items" type="number" value="3" min="1" max="10" required data-digest-control></div><div class="field"><label for="subscription-min_score">最低推荐分 <span>0–100</span></label><input id="subscription-min_score" type="number" value="70" min="0" max="100" required data-digest-control></div><div class="field"><label for="subscription-max_video_minutes">单条视频最长 <span>分钟</span></label><input id="subscription-max_video_minutes" type="number" value="30" min="1" max="240" required data-digest-control></div></div>
+            <div class="field-grid"><div class="field"><label for="subscription-include_keywords">必须包含的词 <span>可选</span></label><textarea id="subscription-include_keywords" rows="2" placeholder="每行一个" data-digest-control></textarea></div><div class="field"><label for="subscription-exclude_keywords">排除的词 <span>可选</span></label><textarea id="subscription-exclude_keywords" rows="2" placeholder="每行一个" data-digest-control></textarea></div></div>
+            <label class="toggle-row"><span><strong>允许无字幕视频使用语音识别</strong><small>使用“视频阅读”中所选的 STT 服务，可能增加处理时间和用量。</small></span><span class="switch"><input id="subscription-allow_asr" type="checkbox" data-digest-control><span class="switch-track"></span></span></label>
+          </div></details>
+          <div class="subscription-save-bar"><span id="subscription-save-state">新计划默认关闭自动投递</span><div><button id="subscription-preview" type="button" class="button secondary" data-digest-control>生成预览</button><button id="subscription-save" type="submit" class="button primary" data-digest-control>保存订阅 ↗</button></div></div><button type="button" id="subscription-delete" class="text-link danger-text delete-subscription" data-digest-control hidden>删除此订阅</button>
+        </form>
+      </div>
+
+      <section class="panel digest-history" aria-labelledby="digest-history-heading"><div class="panel-heading"><div><span class="section-number">DAILY REPORTS</span><h2 id="digest-history-heading">日报与投递 <span id="digest-run-count" class="count-tag">0</span></h2></div><button type="button" id="refresh-digests" class="text-link" data-digest-control>刷新状态</button></div><p class="field-hint history-intro">手动生成只做预览。确认内容后，再选择“立即投递”。已启用的订阅会按计划自动投递。</p><div id="digest-runs"><div class="empty-state"><span aria-hidden="true">☷</span><p>日报准备好后，会出现在这里</p><small>先保存一个订阅，再生成第一份预览。</small></div></div><button type="button" class="button secondary full-width older-reports" id="load-older-reports" data-digest-control hidden>显示更早的日报</button></section>
+    </section>
+
+    <footer><span>B 站识读 <span id="version"></span></span><span>结合文字与按需画面，理解视频里实际发生的事。</span></footer>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
