@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import tempfile
@@ -47,6 +48,75 @@ class DigestStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.save_subscription({"keywords": ["技术"], "enabled": True})
         self.assertEqual(len(self.store.list_subscriptions()), 1)
+
+    def test_legacy_subscription_defaults_daily_full_without_visual_fallback(self):
+        current = self.subscription.copy()
+        for key in ("weekdays", "report_format", "allow_visual", "writing_style"):
+            del current[key]
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE subscriptions SET config=? WHERE id=?",
+                (json.dumps(current), current["id"]),
+            )
+        self.reopen()
+        stored = self.store.get_subscription(current["id"])
+        self.assertEqual(stored["weekdays"], list(range(1, 8)))
+        self.assertEqual(stored["keywords"], current["keywords"])
+        self.assertEqual(stored["report_format"], "full")
+        self.assertFalse(stored["allow_visual"])
+        self.assertEqual(stored["writing_style"], "")
+
+    def test_validated_writing_preferences_are_per_subscription(self):
+        identity = self.subscription["id"]
+        self.store.save_subscription(
+            {
+                "id": identity,
+                "report_format": "brief",
+                "writing_style": "  给入门读者  ",
+                "allow_visual": True,
+            }
+        )
+        self.reopen()
+        stored = self.store.save_subscription({"id": identity, "time": "10:00"})
+        self.assertTrue(stored["allow_visual"])
+        self.assertEqual(stored["writing_style"], "给入门读者")
+        self.assertEqual(stored["report_format"], "brief")
+        other = self.store.save_subscription({"keywords": ["历史"]})
+        self.assertFalse(other["allow_visual"])
+        self.assertEqual(other["writing_style"], "")
+        self.assertEqual(other["report_format"], "full")
+        for invalid in (
+            {"allow_visual": 1},
+            {"writing_style": 1},
+            {"writing_style": "例" * 501},
+            {"report_format": "auto"},
+            {"report_format": []},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.store.save_subscription({"id": identity, **invalid})
+
+    def test_pending_work_ignores_history_limit_and_reports_without_send_permission(self):
+        first = self.run_record("manual:original")
+        self.store.update_run(first["id"], status="ready", content="待投递")
+        with self.store.db:
+            self.store.db.executemany(
+                "INSERT INTO runs(id,subscription_id,occurrence,config,status,created_at,updated_at)"
+                " VALUES (?,?,?,?,'ready',?,?)",
+                (
+                    (
+                        str(index),
+                        self.subscription["id"],
+                        f"manual:{index}",
+                        json.dumps({"_preview": True}),
+                        first["created_at"] + 1,
+                        first["created_at"] + 1,
+                    )
+                    for index in range(1001)
+                ),
+            )
+        self.assertEqual(
+            self.store.pending_runs(due_at=first["created_at"]), [self.store.get_run(first["id"])]
+        )
 
     def test_edit_preserves_creation_time_and_does_not_trust_external_timestamps(self):
         identity = self.subscription["id"]
@@ -171,6 +241,9 @@ class DigestStoreTests(unittest.TestCase):
         identity = self.subscription["id"]
         recent, older = 1_800_000_000, 1_800_000_000 - 20 * 86400
         self.store.record_seen(identity, TARGET_A, [BV], "recent", seen_at=recent)
+        changes = self.store.db.total_changes
+        self.store.record_seen(identity, TARGET_A, [BV], "recent", seen_at=recent)
+        self.assertEqual(self.store.db.total_changes, changes)
         self.store.record_seen(identity, TARGET_A, [BV], "older", seen_at=older)
         with patch("astrbot_plugin_bili_reader.digest_store.time.time", return_value=recent + 60):
             self.assertEqual(self.store.seen_bvids(identity, TARGET_A), {BV})

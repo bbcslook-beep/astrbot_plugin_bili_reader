@@ -9,11 +9,12 @@ import re
 import time
 import unicodedata
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from .models import Transcript, VideoInfo
-from .vision import wants_visual
+from .vision import record_visual_usage, reported_tokens, wants_visual
 
 POLICY_RULES = (
     "你只判断本轮视频问题是否需要补充画面，不回答用户，也不调用任何工具。"
@@ -39,6 +40,10 @@ _VISUAL_DOMINANT = re.compile(
     re.IGNORECASE,
 )
 _NEGATIVE_VISUAL = re.compile(
+    r"(?:不要|不需要|不必|无需|不用|请勿|别|禁止)\s*(?:再|去)?(?:看|分析|识别|判断|讨论)"
+    r"(?:视频中?的?)?(?:动作|舞步|镜头|运镜|剪辑|转场)|"
+    r"(?:不要|不需要|不必|无需|不用|请勿|别|禁止)\s*(?:再)?(?:上传|提交|发送|外传)"
+    r"(?:任何|这段|视频的?)?(?:画面|图片|截图|帧|素材)|"
     r"(?:不要|不用|不必|无需|不需要|(?<![识分辨告鉴区])别)\s*"
     r"(?:再|去|帮我)?\s*(?:看|读|分析|识别|截|取|抽)?\s*"
     r"(?:视频)?(?:画面|图片|图像|截图|抽帧|关键帧|看图)|"
@@ -198,9 +203,10 @@ def _text_sample(transcript: Transcript | None) -> list[dict]:
 
 
 class AutoVisualPolicy:
-    def __init__(self, context: Any, store: Any):
+    def __init__(self, context: Any, store: Any, on_usage: Callable | None = None):
         self.context = context
         self.store = store
+        self.on_usage = on_usage
         self._cache: OrderedDict[tuple, tuple[float, VisualDecision]] = OrderedDict()
         self._generation = 0
 
@@ -324,12 +330,21 @@ class AutoVisualPolicy:
         )
         try:
             async with asyncio.timeout(15):
+                started = time.monotonic()
                 response = await self.context.llm_generate(
                     chat_provider_id=provider_id,
                     prompt=prompt,
                     system_prompt=POLICY_RULES,
                     tools=None,
                 )
+            record_visual_usage(
+                self.on_usage,
+                "visual_policy",
+                provider_id,
+                reported_tokens(response),
+                info,
+                elapsed=time.monotonic() - started,
+            )
             content = getattr(response, "completion_text", "")
             if not isinstance(content, str) or len(content) > 4000:
                 return VisualDecision(True, "planner_invalid")

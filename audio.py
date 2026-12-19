@@ -103,7 +103,7 @@ class AudioTranscriber:
             if settings.get("asr_backend", "astrbot") != "astrbot":
                 raise ReaderError(
                     "unsupported_asr_backend",
-                    "首版支持 AstrBot 云端语音识别，请在设置中选择并配置 STT 服务。",
+                    "请在 AstrBot 配置 STT 服务，再在插件设置中选择本地 Whisper 或云端服务。",
                 )
             ffmpeg = shutil.which("ffmpeg")
             if not ffmpeg:

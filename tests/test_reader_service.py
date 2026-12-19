@@ -19,6 +19,7 @@ from astrbot_plugin_bili_reader.reader_service import (
     VISUAL_NOTE_MARKER,
     ReaderService,
     context_evidence,
+    context_payload,
     strip_visual_note,
     visual_note_is_current,
     visual_note_signature,
@@ -240,6 +241,70 @@ class ReaderIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.job(running["id"])["status"], "cancelled")
         self.assertEqual(len(self.client.video_calls), 1)
         self.assertEqual(self.generations, [])
+
+    async def test_disable_while_running_also_stops_waiting_replies(self):
+        self.client.gate = asyncio.Event()
+        first = self.service.submit(BV, GROUP_A, "111", publish_result=True)
+        await asyncio.wait_for(self.client.started.wait(), 5)
+        second = self.service.submit(f"{BV}?p=2", GROUP_A, "111", publish_result=True)
+        self.store.save_settings({"enabled": False})
+        await self.service.cancel_all()
+        self.assertFalse(self.service.handles)
+        self.assertEqual(
+            [self.store.job(j["id"])["status"] for j in (first, second)], ["cancelled"] * 2
+        )
+        self.assertFalse(self.deliveries)
+        self.assertFalse(self.generations)
+        self.store.save_settings({"enabled": True})
+        self.client.gate.set()
+        resumed = await self.finish(self.service.submit(BV, GROUP_A, "111"))
+        self.assertEqual(resumed["status"], "completed")
+
+    async def test_dequeue_checks_enabled_even_before_owner_cancels(self):
+        job = self.service.submit(BV, GROUP_A, "111", publish_result=True)
+        self.store.save_settings({"enabled": False})
+        await asyncio.gather(*self.service.handles.values(), return_exceptions=True)
+        self.assertEqual(self.store.job(job["id"])["status"], "cancelled")
+        self.assertFalse(self.client.video_calls)
+        self.assertFalse(self.generations)
+        self.assertFalse(self.deliveries)
+
+    async def test_disable_during_generation_does_not_deliver(self):
+        async def disable(*args):
+            self.store.save_settings({"enabled": False})
+            return "不应投递"
+
+        self.service.generate = disable
+        job = self.service.submit(BV, GROUP_A, "111", publish_result=True)
+        await asyncio.gather(*self.service.handles.values(), return_exceptions=True)
+        self.assertEqual(self.store.job(job["id"])["status"], "cancelled")
+        self.assertEqual(self.deliveries, [])
+
+    async def test_rapid_first_second_first_uses_last_share_not_latest_worker(self):
+        first = self.service.submit(BV, GROUP_A, "111")
+        second = self.service.submit(f"{BV}?p=2", GROUP_A, "111")
+        again = self.service.submit(BV, GROUP_A, "111")
+        self.assertEqual(first["id"], again["id"])
+        await asyncio.gather(self.finish(first), self.finish(second))
+        self.assertEqual(self.store.latest_background_job(GROUP_A, "111", 60)["id"], first["id"])
+        self.assertEqual(self.store.get_context(GROUP_A, "111", 60), f"{BV}:100")
+        self.assertEqual(self.store.recent_shared(GROUP_A, "111", 60), [f"{BV}:100", f"{BV}:200"])
+        await self.finish(self.service.retry(second["id"]))
+        self.assertEqual(self.store.latest_background_job(GROUP_A, "111", 60)["id"], first["id"])
+        self.assertEqual(self.store.get_context(GROUP_A, "111", 60), f"{BV}:100")
+
+    async def test_retry_repairs_existing_mapping_without_extending_share_window(self):
+        self.client.error = ReaderError("missing", "失败")
+        failed = await self.finish(self.service.submit(BV, GROUP_A, "111"))
+        self.store.remember_message_job(GROUP_A, "qq1", failed["id"])
+        with self.store.db:
+            self.store.db.execute("UPDATE share_history SET shared_at=?", (time.time() - 300,))
+        self.client.error = None
+        retried = await self.finish(self.service.retry(failed["id"]))
+        self.assertEqual(self.store.message_job(GROUP_A, "qq1", 3600)["id"], retried["id"])
+        self.assertIsNone(self.store.latest_background_job(GROUP_A, "111", 180))
+        self.assertIsNone(self.store.get_context(GROUP_A, "111", 180))
+        self.assertEqual(self.store.recent_shared(GROUP_A, "111", 3600), [f"{BV}:100"])
 
     async def test_close_cancels_work_and_prevents_new_jobs(self):
         self.client.gate = asyncio.Event()
@@ -766,6 +831,17 @@ class StoreRecoveryTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_context_reserves_timestamp_space_and_short_notes_are_sent_once(self):
+        transcript = Transcript(
+            "subtitle", "zh", [Segment(i * 2, i * 2 + 2, "四个汉字") for i in range(1600)]
+        )
+        summary, evidence = context_payload(transcript, "摘要" * 2500, "23:00讲什么")
+        self.assertLessEqual(len(summary) + len(evidence), 10000)
+        self.assertIn("23:00", evidence)
+        short = Transcript("subtitle", "zh", [Segment(0, 12, "精简示例")])
+        summary, evidence = context_payload(short, "[00:00–00:12] 精简示例", "讲什么")
+        self.assertEqual((summary + evidence).count("精简示例"), 1)
+
     def test_question_time_retrieves_end_of_long_video(self):
         transcript = Transcript(
             "subtitle",
@@ -793,6 +869,18 @@ class VisualNoteQualityTests(unittest.TestCase):
 
     def test_current_video_note_is_reused(self):
         self.assertTrue(visual_note_is_current(self.note(), {}))
+
+    def test_local_frame_requests_and_failed_scene_probes_never_replace_overviews(self):
+        for sampling in (
+            {"mode": "range"},
+            {"mode": "timestamps"},
+            {"mode": "overview", "probe_failed": True},
+        ):
+            self.assertFalse(visual_note_is_current(self.note(sampling=sampling), {}))
+        self.assertTrue(visual_note_is_current(self.note(sampling={"mode": "overview"}), {}))
+        self.assertNotIn("sampling", visual_note_signature({"visual_sampling": "uniform"}))
+        self.assertFalse(visual_note_is_current(self.note(), {"visual_sampling": "scene"}))
+        self.assertEqual(visual_note_signature({"visual_sampling": "scene"})["sampling"], "scene")
 
     def test_old_version_and_invalid_notes_are_not_current(self):
         for note in (

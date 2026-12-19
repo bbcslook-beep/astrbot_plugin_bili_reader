@@ -1,0 +1,64 @@
+name: AstrBot compatibility
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '24 3 * * 1'
+  pull_request:
+    paths:
+      - '*.py'
+      - 'metadata.yaml'
+      - 'requirements.txt'
+      - 'scripts/verify_astrbot.py'
+      - '.github/workflows/host-compatibility.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['v4.29.1', 'v4.30.5', latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve stable AstrBot tag
+        id: version
+        env:
+          RELEASE: ${{ matrix.release }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$RELEASE"
+          if [[ "$tag" == latest ]]; then
+            tag="$(gh api repos/AstrBotDevs/AstrBot/releases/latest --jq '.tag_name')"
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: AstrBotDevs/AstrBot
+          ref: ${{ steps.version.outputs.tag }}
+          path: host
+          persist-credentials: false
+      - name: Install host and plugin dependencies
+        run: |
+          python -m pip install uv
+          uv venv --python 3.12 .venv
+          uv pip install -r host/pyproject.toml -r plugin/requirements.txt pyyaml
+      - name: Test plugin ZIP with AstrBot SDK
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          .venv/bin/python plugin/scripts/build_release.py
+          .venv/bin/python plugin/scripts/verify_astrbot.py host plugin/dist/astrbot_plugin_bili_reader-*.zip --expected "$TAG"

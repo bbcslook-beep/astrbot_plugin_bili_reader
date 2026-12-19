@@ -14,14 +14,18 @@ SUBSCRIPTION_DEFAULTS: dict[str, Any] = {
     "targets": [],
     "time": "09:00",
     "timezone": "Asia/Shanghai",
+    "weekdays": [1, 2, 3, 4, 5, 6, 7],  # ISO weekdays in the subscription timezone.
     "lookback_days": 3,
     "candidate_limit": 8,
     "max_items": 3,
     "min_score": 70,
     "criteria": "内容具体、有信息量，优先保留能提供新知识或实用方法的视频。",
+    "writing_style": "",
+    "report_format": "full",
     "include_keywords": [],
     "exclude_keywords": [],
     "allow_asr": False,
+    "allow_visual": False,
     "max_video_minutes": 30,
     "dedupe_days": 14,
 }
@@ -50,7 +54,16 @@ def validate_subscription(
         if key not in SUBSCRIPTION_DEFAULTS:
             raise ValueError(f"未知订阅字段：{key}")
         default = SUBSCRIPTION_DEFAULTS[key]
-        if isinstance(default, bool):
+        if key == "weekdays":
+            if (
+                not isinstance(value, list)
+                or not 1 <= len(value) <= 7
+                or any(type(day) is not int or not 1 <= day <= 7 for day in value)
+                or len(set(value)) != len(value)
+            ):
+                raise ValueError("请至少选择一天，周一至周日对应 1 至 7，不能重复。")
+            value = sorted(value)
+        elif isinstance(default, bool):
             if type(value) is not bool:
                 raise ValueError(f"{key} 必须是开关。")
         elif isinstance(default, list):
@@ -79,7 +92,9 @@ def validate_subscription(
             raise ValueError(f"{key} 必须是文本。")
         else:
             value = value.strip()
-            max_length = 2000 if key == "criteria" else 100
+            if key == "report_format" and value not in {"full", "brief"}:
+                raise ValueError("日报详略必须为 full 或 brief。")
+            max_length = {"criteria": 2000, "writing_style": 500}.get(key, 100)
             if len(value) > max_length or (key == "name" and not value):
                 raise ValueError(f"{key} 为空或超出长度上限。")
         result[key] = value

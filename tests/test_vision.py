@@ -26,6 +26,10 @@ class VisualRequestTests(unittest.TestCase):
             "看看00:30的画面",
             "识别视频里屏幕上的文字",
             "帮我OCR一下",
+            "做ＯＣＲ识别",
+            "看00:15的运镜",
+            "看第10至20秒的连招",
+            "00:30–00:42 看动作",
             "抽帧看看这是不是同一个场景",
             "视频里写的是什么意思",
             "What is shown in the screenshot at 00:30?",
@@ -43,6 +47,8 @@ class VisualRequestTests(unittest.TestCase):
             "这个framework怎么样",
             "不用看画面，只总结字幕",
             "不要抽帧，也不需要OCR",
+            "动作片好看吗",
+            "不用看第10到20秒的连招",
             "",
         ):
             with self.subTest(question=question):
@@ -114,6 +120,7 @@ class VisionBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.result.sampling = {"target_frames": count, "limited": False, "density": 2}
 
     async def test_direct_returns_images_for_current_model_without_extra_generation(self):
+        self.bridge.on_usage = Mock()
         evidence = await self.bridge.read(self.info, "00:30的画面是什么", self.umo)
         self.assertIs(evidence.result, self.result)
         self.assertTrue(evidence.direct)
@@ -122,6 +129,133 @@ class VisionBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.context.get_current_chat_provider_id.assert_awaited_once_with(umo=self.umo)
         self.visual.capture.assert_awaited_once_with(self.info, "00:30的画面是什么", self.settings)
         self.context.llm_generate.assert_not_awaited()
+        self.bridge.on_usage.assert_called_once_with(
+            "vision_direct",
+            "current",
+            None,
+            bvid=self.info.bvid,
+            page=2,
+            frames=1,
+            images=1,
+            media_bytes=len(self.frame.image_url),
+        )
+
+    async def test_first_quote_and_background_share_one_capture_and_description(self):
+        self.settings.update(visual_mode="describe", vision_provider_id="current")
+        self.result.quality = {"fallback": True}
+        self.bridge.on_usage = Mock()
+        self.context.llm_generate.return_value.usage = SimpleNamespace(input=50, output=7, total=57)
+        args = (self.info, "00:30画面有什么？", self.umo)
+        first, background = await asyncio.gather(
+            self.bridge.read(*args), self.bridge.read(*args, preview=True)
+        )
+        self.assertEqual(first.description, background.description)
+        first.result.frames.clear()
+        self.assertEqual(len(background.result.frames), 1)
+        recent = await self.bridge.read(*args)
+        self.assertTrue(recent.result.cache_hit)
+        self.assertEqual(len(recent.result.frames), 1)
+        self.visual.capture.assert_awaited_once()
+        self.context.llm_generate.assert_awaited_once()
+        self.bridge.on_usage.assert_called_once()
+        record = self.bridge.on_usage.call_args
+        self.assertEqual(
+            record.args,
+            ("vision", "current", {"prompt_tokens": 50, "output_tokens": 7, "total_tokens": 57}),
+        )
+        self.assertEqual(record.kwargs["images"], 1)
+        self.assertEqual(record.kwargs["frames"], 1)
+        self.assertGreaterEqual(record.kwargs["elapsed"], 0)
+
+    async def test_reuse_isolated_by_scope_model_settings_expiry_and_explicit_dashboard(self):
+        self.settings["visual_mode"] = "describe"
+        args = (self.info, "画面", self.umo)
+        await self.bridge.read(*args)
+        await self.bridge.read(self.info, "画面", "qq:GroupMessage:202")
+        await self.bridge.read(self.info, "画面细节", self.umo)
+        self.info.cid += 1
+        await self.bridge.read(*args)
+        self.context.get_all_providers.return_value[0].provider_config["model"] = "changed"
+        await self.bridge.read(*args)
+        self.settings["visual_sampling"] = "scene"
+        await self.bridge.read(*args)
+        self.assertEqual(self.context.llm_generate.await_count, 6)
+        with patch("astrbot_plugin_bili_reader.vision._REUSE_SECONDS", 0):
+            await self.bridge.read(*args)
+        self.bridge.clear_cache()
+        await self.bridge.read(*args)
+        for _ in range(2):
+            await self.bridge.read(self.info, "画面", preview=True)
+        self.assertEqual(self.context.llm_generate.await_count, 10)
+
+    async def test_shared_cancellation_does_not_abort_remaining_consumer(self):
+        self.settings["visual_mode"] = "describe"
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def blocked(**kwargs):
+            started.set()
+            await finish.wait()
+            return SimpleNamespace(completion_text="完成")
+
+        self.context.llm_generate.side_effect = blocked
+        args = (self.info, "画面", self.umo)
+        first = asyncio.create_task(self.bridge.read(*args))
+        other = asyncio.create_task(self.bridge.read(*args, preview=True))
+        await asyncio.wait_for(started.wait(), 2)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        finish.set()
+        self.assertEqual((await asyncio.wait_for(other, 2)).description, "完成")
+        self.context.llm_generate.assert_awaited_once()
+
+    async def test_last_waiter_cancels_work_and_failure_allows_fresh_retry(self):
+        self.settings["visual_mode"] = "describe"
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def blocked(**kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        self.context.llm_generate.side_effect = blocked
+        args = (self.info, "画面", self.umo)
+        first = asyncio.create_task(self.bridge.read(*args))
+        await asyncio.wait_for(started.wait(), 2)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        self.assertTrue(stopped.is_set())
+        self.assertFalse(self.bridge._pending)
+        self.context.llm_generate.side_effect = [
+            RuntimeError(),
+            SimpleNamespace(completion_text="重试成功"),
+        ]
+        with self.assertRaises(ReaderError):
+            await self.bridge.read(*args)
+        self.assertEqual((await self.bridge.read(*args)).description, "重试成功")
+        self.assertEqual(self.context.llm_generate.await_count, 3)
+
+    async def test_clear_during_generation_does_not_repopulate_description_cache(self):
+        self.settings["visual_mode"] = "describe"
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def blocked(**kwargs):
+            started.set()
+            await finish.wait()
+            return SimpleNamespace(completion_text="已完成")
+
+        self.context.llm_generate.side_effect = blocked
+        args = (self.info, "画面", self.umo)
+        first = asyncio.create_task(self.bridge.read(*args))
+        await asyncio.wait_for(started.wait(), 2)
+        self.bridge.clear_cache()
+        finish.set()
+        await asyncio.wait_for(first, 2)
+        await self.bridge.read(*args)
+        self.assertEqual(self.context.llm_generate.await_count, 2)
 
     async def test_unknown_capability_allows_direct_without_guessing_model_name(self):
         self.context.get_current_chat_provider_id.return_value = "unknown-text-sounding-name"
@@ -286,6 +420,7 @@ class VisionBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(raised.exception.code, code)
 
     async def test_seventeen_frames_split_into_eight_eight_one_with_global_identity(self):
+        self.bridge.on_usage = Mock()
         self.settings["visual_mode"] = "describe"
         self.set_frames(17)
         self.context.llm_generate.side_effect = [
@@ -294,6 +429,10 @@ class VisionBridgeTests(unittest.IsolatedAsyncioTestCase):
         evidence = await self.bridge.read(self.info, "逐帧OCR", self.umo)
         calls = [call.kwargs for call in self.context.llm_generate.call_args_list]
         self.assertEqual([len(call["image_urls"]) for call in calls], [8, 8, 1])
+        self.assertEqual(
+            [call.kwargs["images"] for call in self.bridge.on_usage.call_args_list], [8, 8, 1]
+        )
+        self.assertTrue(all(call.args[2] is None for call in self.bridge.on_usage.call_args_list))
         all_indices, all_urls = [], []
         for batch_index, call in enumerate(calls, start=1):
             payload = json.loads(call["prompt"].split("\n", 1)[1])

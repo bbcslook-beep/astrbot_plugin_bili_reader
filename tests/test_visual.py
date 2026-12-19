@@ -67,6 +67,23 @@ class Client:
 
 
 class VisualPlanTests(unittest.TestCase):
+    def test_shared_chinese_unit_applies_to_both_range_endpoints(self):
+        for question, limits in (
+            ("第10到20秒", (10, 20)),
+            ("看10-20秒", (10, 20)),
+            ("看看第10.5至第20.5秒", (10.5, 20.5)),
+            ("第1～2分钟", (60, 120)),
+            ("0:15-45秒", (15, 45)),
+            ("00：10－00：20", (10, 20)),
+        ):
+            with self.subTest(question=question):
+                _, sampling = sampling_plan(question, 120, 4)
+                self.assertEqual(sampling["mode"], "range")
+                self.assertEqual((sampling["scope_start"], sampling["scope_end"]), limits)
+        for question in ("20-10秒", "-10到20秒", "10至41秒"):
+            with self.subTest(question=question), self.assertRaises(ReaderError):
+                sampling_plan(question, 40, 4)
+
     def test_time_plan_distinguishes_request_seconds_and_uniform_overview(self):
         self.assertEqual(frame_plan("看画面", 40, 4), [8, 16, 24, 32])
         self.assertEqual(frame_plan("00:12和第28秒屏幕上写了什么", 40, 4), [12, 28])
@@ -367,6 +384,7 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
             ({"visual_frames_per_minute": 13}, "看看画面"),
             ({"visual_frame_width": 9000}, "看看画面"),
             ({"visual_max_video_mb": 1}, "看看画面"),
+            ({"visual_sampling": "unknown"}, "看看画面"),
             ({}, "00:45画面"),
         ):
             with self.subTest(settings=settings), self.assertRaises(ReaderError):
@@ -590,6 +608,141 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertFalse(self.service.busy)
+
+    async def test_scene_mode_respects_precise_requests_and_storyboard_economy(self):
+        settings = {"visual_sampling": "scene"}
+        result = await self.capture_storyboard(self.info, "看画面", settings)
+        self.assertEqual(result.sampling["actual_mode"], "uniform")
+        self.assertIn("故事板", result.sampling["fallback_reason"])
+        self.assertEqual(self.client.video_calls, [])
+        self.assertFalse((await self.capture_storyboard(self.info, "看画面", {})).cache_hit)
+        self.service._run_ffmpeg = self.ffmpeg_frame
+        with patch("astrbot_plugin_bili_reader.visual.shutil.which", return_value="offline-ffmpeg"):
+            precise = await self.service.capture(self.info, "看00:12", settings)
+        self.assertEqual(precise.sampling["actual_mode"], "timestamps")
+        self.assertEqual([f.timestamp for f in precise.frames], [12])
+        self.assert_clean()
+
+    async def test_failed_scene_probe_uses_uniform_without_second_download_or_stale_cache(self):
+        probes = []
+        run_process = self.service._run_ffmpeg
+
+        async def ffmpeg(command, timeout):
+            if command[-1].endswith("probe.rgb"):
+                self.assertLessEqual(timeout, 20)
+                self.assertLessEqual(int(command[command.index("-frames:v") + 1]), 720)
+                self.assertEqual(command[command.index("-protocol_whitelist") + 1], "file,pipe")
+                self.assertEqual(command[command.index("-skip_frame") + 1], "nokey")
+                probes.append(command)
+                if len(probes) == 1:
+                    return await run_process(
+                        [sys.executable, "-c", "import time; time.sleep(60)"], 0.05
+                    )
+                raise ReaderError("visual_ffmpeg_timeout", "sensitive diagnostic")
+            self.assertNotIn("-skip_frame", command)
+            return await self.ffmpeg_frame(command, timeout)
+
+        self.service._run_ffmpeg = ffmpeg
+        settings = {"visual_sampling": "scene", "visual_max_frames": 3}
+        with patch("astrbot_plugin_bili_reader.visual.shutil.which", return_value="ffmpeg"):
+            for attempt in (1, 2):
+                result = await self.service.capture(
+                    replace(self.info, duration=3600), "画面", settings
+                )
+                self.assertEqual(len(self.client.video_calls), attempt)
+                self.assertEqual(len(probes), attempt)
+                self.assertEqual(result.sampling["actual_mode"], "uniform")
+                self.assertEqual(result.sampling["requested_mode"], "scene")
+                self.assertIn("均匀", result.note)
+                self.assertNotIn("sensitive", result.note)
+                self.assertEqual([f.timestamp for f in result.frames], [900, 1800, 2700])
+                self.assertFalse(result.cache_hit)
+                self.assertFalse(self.service._processes)
+        self.assert_clean()
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "local FFmpeg is unavailable")
+    async def test_scene_probe_on_long_video_only_skips_non_keyframes_during_preview(self):
+        await self.make_cut_fixture(rate=2, length=900)
+        result = await self.service.capture(
+            replace(self.info, duration=3600),
+            "画面",
+            {"visual_sampling": "scene", "visual_max_frames": 2},
+        )
+        self.assertEqual(result.sampling["actual_mode"], "scene", result.note)
+        self.assertTrue(result.sampling["probe_keyframes"])
+        self.assertLessEqual(result.sampling["probe_frames"], 720)
+        self.assertEqual(len(result.frames), 2)
+        for frame, change in zip(result.frames, (900, 2700), strict=True):
+            self.assertGreaterEqual(frame.timestamp, change)
+            self.assertLess(frame.timestamp, change + 6)
+        self.assert_clean()
+
+    async def make_cut_fixture(self, rate=12, length=5):
+        source = self.root / "cuts.mp4"
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [
+                shutil.which("ffmpeg"),
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=black:s=160x90:r={rate}:d={length}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=white:s=160x90:r={rate}:d={2 * length}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=red:s=160x90:r={rate}:d={length}",
+                "-filter_complex",
+                "concat=n=3:v=1:a=0",
+                "-c:v",
+                "libx264",
+                "-g",
+                str(rate * 5),
+                str(source),
+            ],
+            capture_output=True,
+            timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.client.video = source.read_bytes()
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "local FFmpeg is unavailable")
+    async def test_real_scene_probe_selects_changes_in_each_time_bin_and_keeps_scope(self):
+        await self.make_cut_fixture()
+        info = replace(self.info, duration=20)
+        settings = {
+            "visual_sampling": "scene",
+            "visual_max_frames": 2,
+            "visual_frames_per_minute": 12,
+        }
+        cuts = await self.service.capture(info, "第2到18秒画面", settings)
+        self.assertEqual(cuts.sampling["actual_mode"], "scene", cuts.note)
+        self.assertEqual(cuts.sampling["scene_count"], 2)
+        self.assertTrue(cuts.sampling["limit_applied"])
+        self.assertEqual(len(cuts.frames), 2)
+        for frame, change in zip(cuts.frames, (5, 15), strict=True):
+            self.assertGreaterEqual(frame.timestamp, change)
+            self.assertLess(frame.timestamp, change + 0.5)
+        self.assertTrue((await self.service.capture(info, "第2到18秒画面", settings)).cache_hit)
+        self.assertEqual(len(self.client.video_calls), 1)
+        uniform = await self.service.capture(
+            info, "第2到18秒画面", {**settings, "visual_sampling": "uniform"}
+        )
+        self.assertFalse(uniform.cache_hit)
+        self.assertEqual(uniform.sampling["actual_mode"], "uniform")
+        still = await self.service.capture(info, "6-12秒", settings)
+        self.assertEqual(still.sampling["actual_mode"], "uniform")
+        self.assertIn("未检测到明显画面变化", still.note)
+        self.assertEqual(self.client.snapshot_calls, [])
+        self.assert_clean()
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "local FFmpeg is unavailable")
     async def test_actual_ffmpeg_keeps_portrait_1080_pixels_and_screen_text_lossless(self):

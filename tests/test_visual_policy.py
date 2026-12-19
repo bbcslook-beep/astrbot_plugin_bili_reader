@@ -172,6 +172,27 @@ class AutoVisualPolicyTests(unittest.IsolatedAsyncioTestCase):
             summary=summary,
         )
 
+    async def test_planner_usage_only_recorded_for_model_request(self):
+        self.context.llm_generate.return_value.usage = SimpleNamespace(
+            input=80, output=20, total=100
+        )
+        self.policy.on_usage = Mock()
+        await self.decide()
+        await self.decide()
+        self.policy.on_usage.assert_called_once()
+        record = self.policy.on_usage.call_args
+        self.assertEqual(
+            record.args,
+            (
+                "visual_policy",
+                "current",
+                {"prompt_tokens": 80, "output_tokens": 20, "total_tokens": 100},
+            ),
+        )
+        self.assertEqual(record.kwargs["page"], self.info.page)
+        self.assertEqual(record.kwargs["bvid"], self.info.bvid)
+        self.assertGreaterEqual(record.kwargs["elapsed"], 0)
+
     async def test_music_montage_looks_at_subject_even_when_asr_contains_lyrics(self):
         lyrics = Transcript(
             "asr",

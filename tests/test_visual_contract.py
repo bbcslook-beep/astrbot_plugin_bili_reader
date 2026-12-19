@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import test_main_contract as sdk
 from astrbot_plugin_bili_reader.models import ReaderError, Segment, Transcript, VideoInfo
 from astrbot_plugin_bili_reader.settings import DEFAULTS, validate_settings
+from test_sheets import frame
 
 DATA = "data:image/jpeg;base64,b2ZmbGluZS1mcmFtZQ=="
 
@@ -333,6 +334,51 @@ class VisualContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.plugin.store.settings()["visual_frames_per_minute"], 6)
         self.assertEqual(self.plugin.store.settings()["visual_max_frames"], 64)
+
+    async def test_quote_in_sheet_mode_sends_one_temporary_image_for_four_frames(self):
+        self.complete()
+        self.plugin.store.save_settings({"visual_layout": "sheet"})
+        self.result.frames = [frame(index, size=(256, 176)) for index in range(1, 5)]
+        req = self.request()
+        await self.plugin.attach_video_context(self.event("看看这个视频的画面"), req)
+        images = [
+            part for part in req.extra_user_content_parts if isinstance(part, sdk.ImageURLPart)
+        ]
+        self.assertEqual(len(images), 1)
+        self.assertNotIn(
+            images[0].image_url.url, {original.image_url for original in self.result.frames}
+        )
+        self.assertIn('"frame_indices": [1, 2, 3, 4]', self.text(req))
+        self.assertTrue(all(part.temp for part in req.extra_user_content_parts))
+        self.context.llm_generate.assert_not_awaited()
+
+    async def test_native_route_uses_saved_provider_and_never_runs_frame_reader_or_sends(self):
+        self.plugin.store.save_settings({"native_video_provider_id": "gemini/selected"})
+        result = {"provider_id": "gemini/selected", "start_seconds": 30, "end_seconds": 42}
+        self.plugin.native_video.read = AsyncMock(
+            return_value=SimpleNamespace(to_dict=lambda: result)
+        )
+        sdk.REQUEST.value = {
+            "url": sdk.BV + "?p=1",
+            "question": "00:30–00:42 看动作",
+            "provider_id": "other",
+        }
+        response = await self.route("video/native")()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, result)
+        info, question, settings = self.plugin.native_video.read.await_args.args
+        self.assertEqual(info, self.info)
+        self.assertEqual(question, "00:30–00:42 看动作")
+        self.assertEqual(settings["native_video_provider_id"], "gemini/selected")
+        self.plugin.visual.capture.assert_not_awaited()
+        self.context.send_message.assert_not_awaited()
+
+    async def test_native_route_without_saved_model_does_not_fetch_video(self):
+        sdk.REQUEST.value = {"url": sdk.BV, "question": "看动作"}
+        response = await self.route("video/native")()
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("选择 Gemini", response.data["message"])
+        self.plugin.client.get_video.assert_not_awaited()
 
 
 if __name__ == "__main__":
