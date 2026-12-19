@@ -114,6 +114,16 @@ class DigestReadingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SubscriptionValidationTests(unittest.TestCase):
+    def test_weekdays_are_iso_dates_and_legacy_schedules_run_daily(self):
+        base = validate_subscription({"keywords": ["Python"]})
+        self.assertEqual(base["weekdays"], list(range(1, 8)))
+        custom = validate_subscription({"weekdays": [7, 1, 3]}, base)
+        self.assertEqual(custom["weekdays"], [1, 3, 7])
+        self.assertEqual(validate_subscription({"time": "17:30"}, custom)["weekdays"], [1, 3, 7])
+        for invalid in ([], [0], [8], [True], [2, 2], [1, "2"], [2.0], None, "3,4"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_subscription({"weekdays": invalid}, base)
+
     def test_defaults_preview_and_valid_enabled_subscription(self):
         value = validate_subscription({"keywords": [" Python ", "Python"]})
         self.assertEqual(value["keywords"], ["Python"])

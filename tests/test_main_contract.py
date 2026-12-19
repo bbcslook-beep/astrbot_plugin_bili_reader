@@ -16,6 +16,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
+from PIL import Image
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from astrbot_plugin_bili_reader.models import ReaderError, Segment, Transcript, VideoInfo
@@ -155,6 +157,9 @@ def load_main():
     return main
 
 
+# Load Pillow's decoder registry outside the SDK's temporary sys.modules map.
+# The integration tests create real images in a different module after loading main.
+Image.init()
 MAIN = load_main()
 
 

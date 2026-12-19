@@ -12,10 +12,11 @@ import re
 import sqlite3
 import time
 import uuid
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .digest_models import validate_subscription
+from .digest_models import SUBSCRIPTION_DEFAULTS, validate_subscription
 from .models import ReaderError
 
 _RUN_STATES = {
@@ -62,6 +63,7 @@ class DigestStore:
                 bvid TEXT NOT NULL, run_id TEXT NOT NULL, seen_at REAL NOT NULL,
                 PRIMARY KEY(subscription_id, target, bvid));
             CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at);
+            CREATE INDEX IF NOT EXISTS runs_status_created ON runs(status, created_at);
             CREATE INDEX IF NOT EXISTS seen_recent ON seen(subscription_id, target, seen_at);
         """)
         now = time.time()
@@ -89,6 +91,7 @@ class DigestStore:
         if row is None:
             return None
         return {
+            **deepcopy(SUBSCRIPTION_DEFAULTS),
             **json.loads(row["config"]),
             "id": row["id"],
             "created_at": row["created_at"],
@@ -160,6 +163,17 @@ class DigestStore:
             raise ValueError("日报发生时间或订阅编号无效。")
         if not isinstance(config_snapshot, dict):
             raise ValueError("日报配置快照必须是对象。")
+        # A completed schedule stays inside the catch-up window for six hours.
+        # Skip the repeated write transaction. INSERT OR IGNORE still protects
+        # concurrent schedulers that both observe a new occurrence below.
+        if (
+            occurrence.startswith("scheduled:")
+            and self.db.execute(
+                "SELECT 1 FROM runs WHERE subscription_id=? AND occurrence=?",
+                (subscription_id, occurrence),
+            ).fetchone()
+        ):
+            return None
         identity = uuid.uuid4().hex
         now = time.time()
         with self.db:
@@ -195,6 +209,36 @@ class DigestStore:
         query += " ORDER BY created_at DESC, id DESC LIMIT ?"
         values.append(max(1, min(1000, int(limit))))
         return [self._run(row) for row in self.db.execute(query, values)]
+
+    def pending_runs(
+        self, subscription_id: str | None = None, *, due_at: float | None = None
+    ) -> list[dict]:
+        """Read unfinished work independently of the dashboard's history limit.
+
+        A non-preview report may have been saved just before a process exit,
+        without any outbox rows yet. A preview only becomes deliverable once
+        an explicit send request has created those rows.
+        """
+        params: dict[str, str | float] = {}
+        scope, parts = "", ""
+        if subscription_id is not None:
+            scope = "AND r.subscription_id=:subscription_id"
+            params["subscription_id"] = subscription_id
+        if due_at is not None:
+            scope += " AND r.status!='building'"
+            parts = """AND (o.status='pending' OR
+                      (o.status='failed' AND o.next_retry_at>0 AND o.next_retry_at<=:due_at))"""
+            params["due_at"] = due_at
+        query = f"""
+            SELECT r.* FROM runs AS r
+             WHERE r.status IN ('building','ready','sending','failed','uncertain')
+               {scope}
+               AND (r.status='building'
+                    OR (r.status='ready' AND json_extract(r.config, '$._preview') IS NOT 1)
+                    OR EXISTS (SELECT 1 FROM outbox AS o WHERE o.run_id=r.id {parts}))
+             ORDER BY r.created_at, r.id
+        """
+        return [self._run(row) for row in self.db.execute(query, params)]
 
     def update_run(self, identity: str, **fields: Any) -> dict:
         if not fields or not set(fields) <= {
@@ -362,6 +406,6 @@ class DigestStore:
             self.db.executemany(
                 "INSERT INTO seen VALUES (?,?,?,?,?) ON CONFLICT(subscription_id,target,bvid) "
                 "DO UPDATE SET run_id=excluded.run_id,seen_at=excluded.seen_at "
-                "WHERE excluded.seen_at>=seen.seen_at",
+                "WHERE excluded.seen_at>seen.seen_at",
                 [(subscription_id, target, bvid, run_id, seen_at) for bvid in dict.fromkeys(bvids)],
             )

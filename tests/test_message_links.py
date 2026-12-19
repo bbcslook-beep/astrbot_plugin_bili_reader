@@ -48,6 +48,33 @@ class MessageLinkTests(unittest.TestCase):
         self.assertEqual(quote["video_key"], self.first.key)
         self.assertEqual(self.store.get_context(UMO_A, "111", 3600), self.second.key)
 
+    def test_recent_distinct_shares_are_sender_local_with_an_unavailable_barrier(self):
+        self.complete(self.first)
+        blocker = self.store.create_job("av3", UMO_A, "111")
+        self.complete(self.second, "second")
+        self.complete(self.second, "second-copy")
+        self.store.create_job("av4", UMO_B, "111")
+        self.store.create_job("av5", UMO_A, "222")
+        for status in ("queued", "running", "failed", "cancelled"):
+            self.store.update_job(blocker["id"], status=status)
+            self.assertEqual(self.store.recent_shared(UMO_A, "111", 3600), [self.second.key])
+        self.assertEqual(self.store.recent_shared(UMO_A, "222", 3600), [])
+        self.assertEqual(self.store.recent_shared(UMO_B, "111", 3600), [])
+        with self.store.db:
+            self.store.db.execute("DELETE FROM jobs WHERE id=?", (blocker["id"],))
+        self.assertEqual(self.store.recent_shared(UMO_A, "111", 3600), [self.second.key])
+        self.store.delete_video(self.second.key)
+        self.assertEqual(self.store.recent_shared(UMO_A, "111", 3600), [])
+
+    def test_jobs_keep_old_running_worker_above_history_cutoff(self):
+        active = self.store.create_job("av100")
+        self.store.update_job(active["id"], status="running")
+        for i in range(65):
+            job = self.store.create_job(f"av{i + 1}")
+            self.store.update_job(job["id"], status="failed")
+        self.assertEqual(self.store.jobs()[0]["id"], active["id"])
+        self.assertEqual(len(self.store.jobs()), 60)
+
     def test_mapping_before_completion_is_updated_atomically_with_job_key(self):
         job = self.store.create_job(self.first.bvid, UMO_A, "111")
         self.store.remember_message_job(UMO_A, "source", job["id"])

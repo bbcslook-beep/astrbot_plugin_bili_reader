@@ -34,6 +34,14 @@ jobs:
         run: |
           node --check views/settings/app.js
           node --check views/settings/digests.js
-          node scripts/verify_webui.cjs
+          node --check views/settings/studio.js
+          node --check views/settings/sources.js
+          node --check views/settings/explore.js
+          python scripts/build_preview.py
+          node scripts/verify_webui.cjs dist/BiliReader-*-preview.html
+          node scripts/verify_studio.cjs
+          node tests/test_sources_ui.cjs
+          node tests/test_explore_ui.cjs
+          node tests/test_digest_ui.cjs
       - name: Validate metadata and build installable ZIP
         run: python scripts/build_release.py

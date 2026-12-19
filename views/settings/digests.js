@@ -1,10 +1,19 @@
 const $ = (id) => document.getElementById(id);
+const DAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const DAY_PRESETS = { 每天: [1, 2, 3, 4, 5, 6, 7], 周一至周五: [1, 2, 3, 4, 5], 周末: [6, 7] };
+
+function scheduleLabel(days = DAY_PRESETS.每天) {
+  const preset = Object.entries(DAY_PRESETS).find(([, values]) => values.join() === days.join());
+  return preset?.[0] || days.map((day) => DAY_LABELS[day - 1]).join("、") || "未选择运行日期";
+}
+
 const PLAN_DEFAULTS = {
   id: "", name: "我的 B 站日报", enabled: false, keywords: [], targets: [],
-  time: "09:00", timezone: "Asia/Shanghai", lookback_days: 3, candidate_limit: 8,
+  time: "09:00", timezone: "Asia/Shanghai", weekdays: DAY_PRESETS.每天, lookback_days: 3, candidate_limit: 8,
   max_items: 3, min_score: 70,
   criteria: "内容具体、有信息量，优先保留能提供新知识或实用方法的视频。",
-  include_keywords: [], exclude_keywords: [], allow_asr: false,
+  include_keywords: [], exclude_keywords: [], allow_asr: false, allow_visual: false,
+  report_format: "full", writing_style: "",
   max_video_minutes: 30, dedupe_days: 14,
 };
 const BOUNDS = {
@@ -27,6 +36,37 @@ const DELIVERY_STATUS = {
   cancelled: ["已取消", "neutral"], uncertain: ["待核对", "warning"],
 };
 
+// Only export the generated report. Targets, diagnostics and private preferences stay in the dashboard.
+function reportMarkdown(report) {
+  const lines = String(report).trim().split(/\r?\n/);
+  return lines.map((line, index) => {
+    if (/^https:\/\/www\.bilibili\.com\/video\/BV[a-zA-Z0-9]{10}(\?p=\d+)?$/.test(line)) {
+      return "[在 B 站观看](" + line + ")";
+    }
+    const text = line.trim().replace(/([\\\x60*_\[\]{}()!<>#+|~&$-])/g, "\\$1");
+    if (!index) return "# " + text;
+    return /^\d+\. /.test(text) ? "## " + text : text;
+  }).filter(Boolean).join("\n\n") + "\n";
+}
+
+function downloadReport(run) {
+  const link = document.createElement("a");
+  const content = reportMarkdown(run.report);
+  link.download = "bili-digest-" + String(run.id).replace(/[^a-z0-9_-]/gi, "") + ".md";
+  link.href = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+function sourceLabel(video) {
+  if (video.source === "visual_sample") return "仅稀疏采样画面，无完整文字。采样时刻：" + (video.sample_times || []).join("、");
+  if (video.source === "astrbot_stt") return "完整音频转写";
+  if (String(video.source).startsWith("subtitle")) return "完整平台字幕";
+  return String(video.source);
+}
+
 export function createDigestWorkspace(deps) {
   const { apiGet, apiPost, textNode, showFeedback, errorText, safeHttpUrl, formatTime, isUsable, canPoll, onOpenReader } = deps;
   let active = false;
@@ -47,6 +87,42 @@ export function createDigestWorkspace(deps) {
   let runsSignature = "";
   let sessionsSignature = "";
   let visibleRunLimit = 10;
+
+  const week = textNode("fieldset", "", "targets-fieldset");
+  week.id = "subscription-weekdays";
+  const shortcuts = textNode("div", "", "account-actions");
+  const days = textNode("div", "", "account-actions");
+  week.append(textNode("legend", "运行日期（可多选）"), shortcuts, days);
+  $("subscription-time").closest(".schedule-grid").before(week);
+  const dayInputs = DAY_LABELS.map((name, index) => {
+    const label = textNode("label", "", "target-option");
+    label.style.border = "0";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = String(index + 1);
+    input.id = "subscription-day-" + input.value;
+    input.setAttribute("data-digest-control", "");
+    label.append(input, textNode("span", name));
+    days.append(label);
+    return input;
+  });
+  function setDays(values) {
+    dayInputs.forEach((input) => { input.checked = values.includes(Number(input.value)); });
+  }
+  function checkedDays() {
+    return dayInputs.filter((input) => input.checked).map((input) => Number(input.value));
+  }
+  Object.entries(DAY_PRESETS).forEach(([name, values]) => {
+    const button = textNode("button", name, "text-link");
+    button.type = "button";
+    button.setAttribute("data-digest-control", "");
+    button.addEventListener("click", () => {
+      setDays(values);
+      dirty = true;
+      updateAvailability();
+    });
+    shortcuts.append(button);
+  });
 
   function sessionLabel(umo) {
     return state.sessions.find((session) => session.umo === umo)?.label || String(umo);
@@ -83,11 +159,18 @@ export function createDigestWorkspace(deps) {
   function updateScheduleHint() {
     const enabled = $("subscription-enabled").checked;
     const targets = checkedTargets();
+    const weekdays = checkedDays();
+    const schedule = scheduleLabel(weekdays);
+    Array.from(shortcuts.children).forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.textContent === schedule));
+    });
     $("subscription-state").textContent = enabled ? "启用后自动投递" : "未启用自动运行";
     $("subscription-state").className = "badge " + (enabled ? "success" : "neutral");
-    $("subscription-schedule-hint").classList.toggle("warning", enabled);
-    $("subscription-schedule-hint").textContent = enabled
-      ? "保存后，每天 " + ($("subscription-time").value || "指定时间") + "（" + $("subscription-timezone").value + "）自动搜索、生成日报，并投递到所选的 " + targets.length + " 个会话。"
+    $("subscription-schedule-hint").classList.toggle("warning", enabled || !weekdays.length);
+    $("subscription-schedule-hint").textContent = !weekdays.length
+      ? "请至少选择一天。只想手动预览时，保持自动运行关闭即可。"
+      : enabled
+      ? "保存后，" + schedule + " " + ($("subscription-time").value || "指定时间") + "（" + $("subscription-timezone").value + "）自动搜索、生成日报，并投递到所选的 " + targets.length + " 个会话。"
       : "当前关闭自动运行。可以先生成预览，预览不会发送到会话。";
   }
 
@@ -123,6 +206,7 @@ export function createDigestWorkspace(deps) {
     const values = { ...PLAN_DEFAULTS, ...plan };
     selectedId = String(values.id || "");
     Object.keys(PLAN_DEFAULTS).forEach((key) => {
+      if (key === "weekdays") { setDays(values.weekdays); return; }
       const control = $("subscription-" + key);
       if (!control || key === "targets" || key === "timezone") return;
       if (control.type === "checkbox") control.checked = Boolean(values[key]);
@@ -169,7 +253,7 @@ export function createDigestWorkspace(deps) {
       card.setAttribute("aria-pressed", String(plan.id === selectedId));
       card.append(textNode("span", plan.enabled ? "计划已启用" : "手动运行", "badge " + (plan.enabled ? "success" : "neutral")));
       card.append(textNode("strong", String(plan.name || "未命名订阅"), "subscription-card-title"));
-      card.append(textNode("span", "每天 " + plan.time + " · " + plan.timezone, "subscription-card-schedule"));
+      card.append(textNode("span", scheduleLabel(plan.weekdays) + " " + plan.time + " · " + plan.timezone, "subscription-card-schedule"));
       card.append(textNode("span", (plan.keywords || []).join(" / "), "subscription-card-keywords"));
       const recent = state.runs.find((run) => run.subscription_id === plan.id);
       let note = (plan.targets?.length || 0) + " 个投递目标";
@@ -197,6 +281,7 @@ export function createDigestWorkspace(deps) {
     Object.keys(PLAN_DEFAULTS).forEach((key) => {
       if (key === "id") return;
       if (key === "targets") { plan.targets = checkedTargets(); return; }
+      if (key === "weekdays") { plan.weekdays = checkedDays(); return; }
       const control = $("subscription-" + key);
       if (control.type === "checkbox") plan[key] = control.checked;
       else if (["keywords", "include_keywords", "exclude_keywords"].includes(key)) plan[key] = readList(key, key === "keywords" ? 10 : 20);
@@ -214,11 +299,16 @@ export function createDigestWorkspace(deps) {
     });
     if (!plan.name || plan.name.length > 100) throw new Error("请填写 100 字以内的订阅名称。");
     if (!plan.keywords.length) throw new Error("至少填写一组搜索关键词。");
+    if (!plan.weekdays.length) {
+      dayInputs[0].focus();
+      throw new Error("请至少选择一个运行日期。");
+    }
     if (plan.targets.length > 10) throw new Error("每个订阅最多选择 10 个投递会话。");
     if (plan.enabled && !plan.targets.length) throw new Error("启用自动运行前，请至少选择一个投递会话。");
     if (plan.max_items > plan.candidate_limit) throw new Error("日报推荐条数不能超过候选视频数量。");
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(plan.time)) throw new Error("请使用 24 小时制设置每天的运行时间。");
     if (plan.criteria.length > 2000) throw new Error("推荐标准最多 2000 字。");
+    if (plan.writing_style.length > 500) throw new Error("撰写偏好最多 500 字。");
     return plan;
   }
 
@@ -251,6 +341,7 @@ export function createDigestWorkspace(deps) {
       const badges = textNode("div", "", "run-badges");
       const status = RUN_STATUS[run.status] || [String(run.status), "neutral"];
       badges.append(textNode("span", status[0], "badge " + status[1]), textNode("span", run.preview ? "仅预览" : "日报任务", "preview-tag"));
+      if (run.report_format === "brief") badges.append(textNode("span", "简报", "preview-tag"));
       heading.append(badges);
       header.append(heading, textNode("time", formatTime(run.created_at)));
       article.append(header);
@@ -270,6 +361,24 @@ export function createDigestWorkspace(deps) {
         article.append(stage, track);
       }
       if (run.error) article.append(textNode("p", String(run.error), "task-error"));
+      const targets = runTargets(run);
+      const counts = run.target_counts;
+      if (run.report && targets.length && targets.every((target) => Number.isInteger(counts?.[target]))) {
+        const summary = textNode("div", "", "delivery-block");
+        summary.append(textNode("p", (run.preview ? "预计投递" : "投递内容") + " · " + targets.length + " 个会话", "delivery-heading"));
+        targets.forEach((target) => {
+          const row = textNode("div", "", "delivery-row");
+          const count = counts[target];
+          row.append(
+            textNode("span", sessionLabel(target), "delivery-target"),
+            textNode("span", count ? count + " 条推荐" : "0 条 · 发送无推荐提示", "badge " + (count ? "success" : "neutral")),
+          );
+          summary.append(row);
+        });
+        if (targets.length > 1) summary.append(textNode("p", "各会话分别去重后按评分选取，下面的日报汇总了所有会话的推荐。", "field-hint"));
+        if (run.preview) summary.append(textNode("p", "正式投递前会再次排除近期已发的视频。", "field-hint"));
+        article.append(summary);
+      }
       if (run.report) {
         const details = textNode("details", "", "task-result");
         details.dataset.reportId = String(run.id) + ":report";
@@ -307,13 +416,12 @@ export function createDigestWorkspace(deps) {
           if (url) Object.assign(title, { href: url, target: "_blank", rel: "noopener noreferrer" });
           item.append(title);
           if (video.reason) item.append(textNode("p", String(video.reason)));
-          if (video.source) item.append(textNode("p", "读取来源：" + String(video.source)));
+          if (video.source) item.append(textNode("p", "读取来源：" + sourceLabel(video)));
           list.append(item);
         });
         article.append(list);
       }
       const delivery = Array.isArray(run.delivery) ? run.delivery : [];
-      const targets = runTargets(run);
       if (delivery.length) {
         const block = textNode("div", "", "delivery-block");
         block.append(textNode("p", "投递记录", "delivery-heading"));
@@ -335,6 +443,12 @@ export function createDigestWorkspace(deps) {
       if (uncertain) article.append(textNode("p", "部分投递的结果尚未确认，请先到目标会话核对。确认没有送达后，再使用“已核对未送达，重试”；此操作会重发不确定片段，已确认成功的片段不会重复。", "run-warning"));
       const actions = textNode("div", "", "run-actions");
       actions.append(textNode("span", targets.length ? "投递目标：" + targets.map(sessionLabel).join("、") : "未指定投递目标", "run-target-summary"));
+      if (typeof run.report === "string" && run.report.trim()) {
+        const download = textNode("button", "下载 Markdown", "button secondary");
+        download.type = "button";
+        download.addEventListener("click", () => downloadReport(run));
+        actions.append(download);
+      }
       function action(label, actionName, unavailable = false, primary = false) {
         const button = textNode("button", busyRuns.has(String(run.id)) ? "处理中…" : label, "button " + (primary ? "primary" : "secondary"));
         button.type = "button";
@@ -396,33 +510,41 @@ export function createDigestWorkspace(deps) {
     } finally { loading = false; schedule(); }
   }
 
+  const headings = {
+    reader: [$("page-eyebrow").textContent, $("page-heading").textContent, $("page-description").textContent],
+    library: ["READING LIBRARY", "阅读资料库", "搜索字幕、整理章节，或比较两条视频。"],
+    explore: ["DISCOVERY & MEMORY", "探索与记忆", "追踪 UP 主新投稿，按群兴趣推荐，找回以前看过的片段。"],
+    digests: ["YOUR DAILY READING", "搜索与日报", "按关键词搜索视频，预览推荐，或按指定日期自动投递。"],
+    usage: ["USAGE & STATUS", "用量与运行状态", "查看各项能力消耗的模型用量和媒体资源。"],
+  };
+  const tabs = Object.keys(headings).filter((name) => $(name + "-tab"));
   function setTab(next) {
     active = next === "digests";
-    $("reader-workspace").hidden = active;
-    $("digest-workspace").hidden = !active;
-    $("reader-tab").classList.toggle("active", !active);
-    $("digests-tab").classList.toggle("active", active);
-    $("reader-tab").setAttribute("aria-selected", String(!active));
-    $("digests-tab").setAttribute("aria-selected", String(active));
-    $("reader-tab").tabIndex = active ? -1 : 0;
-    $("digests-tab").tabIndex = active ? 0 : -1;
-    $("page-heading").textContent = active ? "让好内容，按时抵达。" : "bilibili视频主要设置";
-    $("page-eyebrow").textContent = active ? "YOUR DAILY READING" : "VIDEO TO CONVERSATION";
-    $("page-description").textContent = active ? "按关键词发现视频，读过内容再推荐。预览或定时投递，由你选择。" : "让你的bot获得观看bilibili视频的能力！";
-    document.querySelector(".reading-flow").hidden = active;
+    tabs.forEach((name) => {
+      const tab = $(name + "-tab");
+      const selected = name === next;
+      $(tab.getAttribute("aria-controls")).hidden = !selected;
+      tab.classList.toggle("active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    [$("page-eyebrow").textContent, $("page-heading").textContent, $("page-description").textContent] = headings[next];
+    document.querySelector(".reading-flow").hidden = next !== "reader";
     clearTimeout(timer);
     if (active) { updateAvailability(); refresh(); }
-    else onOpenReader();
+    else if (next === "reader") onOpenReader();
+    document.dispatchEvent(new CustomEvent("bili-tab", { detail: next }));
   }
 
-  $("reader-tab").addEventListener("click", () => setTab("reader"));
-  $("digests-tab").addEventListener("click", () => setTab("digests"));
+  tabs.forEach((name) => $(name + "-tab").addEventListener("click", () => setTab(name)));
   document.querySelector(".view-tabs").addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const next = event.key === "Home" ? "reader" : event.key === "End" ? "digests" : active ? "reader" : "digests";
+    const index = tabs.findIndex((name) => $(name + "-tab").getAttribute("aria-selected") === "true");
+    const offset = event.key === "ArrowLeft" ? -1 : 1;
+    const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1) : tabs[(index + offset + tabs.length) % tabs.length];
     setTab(next);
-    $(next === "reader" ? "reader-tab" : "digests-tab").focus();
+    $(next + "-tab").focus();
   });
   $("subscription-form").addEventListener("input", () => { dirty = true; updateAvailability(); });
   $("subscription-form").addEventListener("change", () => { dirty = true; updateAvailability(); });
@@ -618,7 +740,7 @@ export function createDigestDemo(sessions) {
   const state = {
     subscriptions: [
       { ...PLAN_DEFAULTS, id: firstId, name: "每天的 AI 阅读", enabled: false, keywords: ["开源大模型", "AI 应用"], targets: [target] },
-      { ...PLAN_DEFAULTS, id: secondId, name: "科学与日常", enabled: true, keywords: ["科学实验", "科普"], targets: [target], time: "20:30" },
+      { ...PLAN_DEFAULTS, id: secondId, name: "科学与日常", enabled: true, weekdays: [2, 4, 6], keywords: ["科学实验", "科普"], targets: [target], time: "20:30" },
     ],
     runs: [
       { id: "a".repeat(32), subscription_id: firstId, name: "每天的 AI 阅读", status: "ready", stage: "预览已完成", progress: 100, report, items, targets: [target], preview: true, delivery: [], created_at: "2026-10-25T09:00:00+08:00" },
@@ -628,6 +750,7 @@ export function createDigestDemo(sessions) {
     ],
     sessions, timezones: ["Asia/Shanghai", "Asia/Tokyo", "Asia/Singapore", "UTC", "Europe/London", "America/New_York"],
   };
+  state.runs[0].target_counts = { [target]: items.length };
   state.runs[0].diagnostics = [{ kind: "skip", stage: "内容筛选", keyword: "开源大模型", bvid: "BV1xx411c7mF", score: 45, error: "【演示跳过】内容与当前阅读偏好相关性较低。" }];
   state.runs[1].diagnostics = [{ kind: "error", stage: "字幕读取", keyword: "科学实验", bvid: "BV1xx411c7mF", error: "【演示错误】未获取到可用字幕，本轮跳过。" }];
   const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -645,6 +768,21 @@ export function createDigestDemo(sessions) {
         const plan = state.subscriptions.find((item) => item.id === body.id);
         if (!plan) throw new Error("演示订阅不存在。");
         const run = { id: Date.now().toString(16).padStart(32, "0"), subscription_id: plan.id, name: plan.name, status: "ready", stage: "预览已完成", progress: 100, report, items: copy(items), targets: [...plan.targets], preview: true, delivery: [], created_at: new Date().toISOString() };
+        run.report_format = plan.report_format;
+        run.items = run.items.slice(0, plan.max_items);
+        if (plan.allow_visual && run.items.length > 1) {
+          Object.assign(run.items[1], {
+            source: "visual_sample", sample_times: ["00:26", "01:40", "03:12"], complete: false,
+            reason: "采样帧展示了用不同颜色标注实验步骤的示意图。",
+            description: "可见手绘的注意力分布图和对比表格。",
+          });
+        }
+        run.report = "【演示日报】" + plan.name + "\n\n" + run.items.map((video, index) => [
+          (index + 1) + ". " + video.title + " · " + video.author, video.url,
+          ...(plan.report_format === "brief" ? [] : ["评分：" + video.score + "/100", "内容：" + video.description]),
+          "推荐：" + video.reason, "依据：" + sourceLabel(video),
+        ].join("\n")).join("\n\n");
+        run.target_counts = Object.fromEntries(run.targets.map((target) => [target, run.items.length]));
         state.runs.unshift(run);
         return { run: copy(run) };
       }
